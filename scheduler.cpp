@@ -137,10 +137,15 @@ static void prvCreateAllTasks( void );
 		/* your implementation goes here
 		Line 138: 
 		Use a for loop to explore xTCBArray[schedMAX_NUMBER_OF_PERIODIC_TASKS]
-		and find the first where ->xInUse = pdTrue, and return thatindex otherwiser return -1
+		and find the first where ->xInUse = pdFalse, and return thatindex otherwiser return -1
 		
 		*/
-		for 
+		for(int i = 0; i < schedMAX_NUMBER_OF_PERIODIC_TASKS; i++){
+			if(xTCBArray[i].xInUse == pdFALSE){
+				return i;
+			}
+		}
+		return -1
 	}
 
 	/* Remove a pointer to extended TCB from xTCBArray. */
@@ -151,7 +156,29 @@ static void prvCreateAllTasks( void );
 		find the TCB entry mark as unused, clear any fields neccesary, decrease number of tasks
 		xTCBArray[xIndex].xInUse = pdFALSE
 		*/
+		if (xIndex < 0 || xIndex >= schedMAX_NUMBER_OF_PERIODIC_TASKS)
+			return;
+        if (xTCBArray[xIndex].xInUse == pdTRUE) {
+			// No longer in use
+			xTCBArray[xIndex].xInUse = pdFALSE;
+
+			// Clear fields that may affect schedule later
+			xTCBArray[xIndex].pxTaskHandle = NULL;
+			xTCBArray[xIndex].uxPriority = 0;
+
+			xTCBArray[xIndex].xReleaseTime = 0;
+			xTCBArray[xIndex].xAbsoluteDeadline = 0;
+			xTCBArray[xIndex].xExecTime = 0;
+
+			xTCBArray[xIndex].xWorkIsDone = pdFALSE;
+			xTCBArray[xIndex].xPriorityIsSet = pdFALSE;
+
+			// decrease task count (if exists)
+			xTaskCounter--;
+		}
 	}
+
+
 	
 #endif /* schedUSE_TCB_ARRAY */
 
@@ -161,13 +188,30 @@ static void prvCreateAllTasks( void );
 static void prvPeriodicTaskCode( void *pvParameters )
 {
  
-	SchedTCB_t *pxThisTask;	
+	SchedTCB_t *pxThisTask = NULL;	
 	TaskHandle_t xCurrentTaskHandle = xTaskGetCurrentTaskHandle();  
 	
     /* your implementation goes here */
     // Line 168: check handle is not null loop through the TCB array and find a matching handle
 	// compare handle with xCurrentTaskHandle, when found assing that to pxThisTask 
     /* Check the handle is not NULL. */
+
+	if (xCurrentTaskHandle != NULL) {
+		for (int i = 0; i < schedMAX_NUMBER_OF_PERIODIC_TASKS; i++) {
+			if (xTCBArray[i].xInUse == pdTRUE &&
+				xTCBArray[i].pxTaskHandle != NULL &&
+				*(xTCBArray[i].pxTaskHandle) == xCurrentTaskHandle) {
+
+				pxThisTask = &xTCBArray[i];
+				break;
+			}
+		}
+	}
+
+	//Task not found
+	if (pxThisTask == NULL) {
+		return;
+	}
 	
     /* If required, use the handle to obtain further information about the task. */
     /* You may find the following code helpful...
@@ -186,6 +230,9 @@ static void prvPeriodicTaskCode( void *pvParameters )
 		Set the tasks absolute deadline 
 		Prepare all the variables for deadline detection so the scheduler can detect it if missed
 		*/
+		// Set the absolute deadline to the release time plus the relative deadline
+		pxThisTask->xAbsoluteDeadline =
+		pxThisTask->xReleaseTime + pxThisTask->xRelativeDeadline;
 	#endif /* schedUSE_TIMING_ERROR_DETECTION_DEADLINE */
     
 	if( 0 == pxThisTask->xReleaseTime )
@@ -199,8 +246,9 @@ static void prvPeriodicTaskCode( void *pvParameters )
 		pxThisTask->pvTaskCode( pvParameters );
 				
 		pxThisTask->xExecTime = 0;   
-        
-		xTaskDelayUntil( );
+
+        // CHECK!
+		xTaskDelayUntil(&pxThisTask->xLastWakeTime, pxThisTask->xPeriod );
 	}
 }
 
@@ -234,8 +282,19 @@ void vSchedulerPeriodicTaskCreate( TaskFunction_t pvTaskCode, const char *pcName
     /*
 	line 235: fill in deadliune info in xRelativeDeadline and xAbsoulteDeadline
 	initialize xMaxExecTime, xWakeTime, xWorkIsDone = pdFalse
+	
 
 	*/
+
+	pxNewTCB->xRelativeDeadline = xDeadlineTick;
+	pxNewTCB->xAbsoluteDeadline = xPhaseTick + xDeadlineTick;
+
+	pxNewTCB->xMaxExecTime = xMaxExecTimeTick;
+	pxNewTCB->xExecTime = 0;
+
+	pxNewTCB->xLastWakeTime = xPhaseTick;
+	pxNewTCB->xWorkIsDone = pdFALSE;
+
 	#if( schedUSE_TCB_ARRAY == 1 )
 		pxNewTCB->xInUse = pdTRUE;
 	#endif /* schedUSE_TCB_ARRAY */
@@ -246,6 +305,7 @@ void vSchedulerPeriodicTaskCreate( TaskFunction_t pvTaskCode, const char *pcName
 		/*
 		line 247: initialize RMS variables by setting xIsPriotiySet to false so the RMS priority algorithm can come assing the proiper priorirties
 		*/
+		pxNewTCB->xIsPrioritySet = false
 	#endif /* schedSCHEDULING_POLICY */
 	
 	#if( schedUSE_TIMING_ERROR_DETECTION_DEADLINE == 1 )
@@ -254,6 +314,8 @@ void vSchedulerPeriodicTaskCreate( TaskFunction_t pvTaskCode, const char *pcName
 		/*
 		line 255: Set xEcxecutedOnce and xAbsoluteUnblockTime so the task can be scheduled and the scheduler can check to see if this task has mised its deadline
 		*/
+		pxNewTCB->xExectuedOnce =  pdFALSE;
+		pxNewTCB->xAbsoluteUnblockTime = 0;
 	#endif /* schedUSE_TIMING_ERROR_DETECTION_DEADLINE */
 	
 	#if( schedUSE_TIMING_ERROR_DETECTION_EXECUTION_TIME == 1 )
@@ -275,7 +337,16 @@ void vSchedulerPeriodicTaskDelete( TaskHandle_t xTaskHandle )
 	/*
 	line 276: Find whcih task belongs with this handle using prvGetTCBIndex, remove it with prvEntryDelete 
 	*/
-	vTaskDelete( xTaskHandle );
+	//Find it based on handle
+	for (int i = 0; i < schedMAX_NUMBER_OF_PERIODIC_TASKS; i++) {
+		if (xTCBArray[i].xInUse == pdTRUE &&
+			xTCBArray[i].pxTaskHandle != NULL && *(xTCBArray[i].pxTaskHandle) == xTaskHandle){
+			prvDeleteTCBFromArray(i); //Remove it from my array
+			vTaskDelete( xTaskHandle );
+			return;
+		}
+	}
+
 }
 
 /* Creates all periodic tasks stored in TCB array, or TCB list. */
@@ -293,7 +364,18 @@ static void prvCreateAllTasks( void )
 			/*
 			line 294: call xTaskCreate to create eachg task one by one using the info store in the TCB entry including the code that is stored in the TCB entry
 			*/
-			BaseType_t xReturnValue = xTaskCreate( /* your implementation goes here */);
+			BaseType_t xReturnValue = xTaskCreate(
+				prvPeriodicTaskCode,
+				pxTCB->pcName,
+				pxTCB->uxStackDepth,
+				pxTCB->pvParameters,
+				pxTCB->uxPriority,
+				pxTCB->pxTaskHandle
+			);
+
+
+			// check success
+			configASSERT(xReturnValue == pdPASS);
 					
 		}	
 	#endif /* schedUSE_TCB_ARRAY */
@@ -324,14 +406,30 @@ static void prvSetFixedPriorities( void )
 			/*
 			line 325: Access the extended TCB for the current task in the array so the scheduling parameters can be examined
 			*/
+			pxTCB  = &xTCBArray[xIndex];	
+			
 			#if( schedSCHEDULING_POLICY == schedSCHEDULING_POLICY_RMS )
 				/* your implementation goes here */
 				/*
 				line 330: Compare the current tasks period with the shortest period found. If this task has a shorter period and no priority update
 				the priority, shortest period, and store a pointer to this task. 
-				
 				*/
-			#endif /* schedSCHEDULING_POLICY */
+				if (pxTCB->xPriorityIsSet == pdFALSE &&
+					pxTCB->xPeriod < xShortest) {
+
+					xShortest = pxTCB->xPeriod;
+					pxShortestTaskPointer = pxTCB;
+				}
+			//DM type schedulign below 
+			#elif( schedSCHEDULING_POLICY == schedSCHEDULING_POLICY_DM )
+				if (pxTCB->xInUse == pdTRUE &&
+					pxTCB->xPriorityIsSet == pdFALSE &&
+					pxTCB->xRelativeDeadline < xShortest) {
+
+					xShortest = pxTCB->xRelativeDeadline;
+					pxShortestTaskPointer = pxTCB;
+				}
+			#endif
 		}
 		
 		/* set highest priority to task with xShortest period (the highest priority is configMAX_PRIORITIES-1) */		
@@ -340,6 +438,11 @@ static void prvSetFixedPriorities( void )
 		/**
 		line 341: Assing the highest prioirty to the task with the shortest period, mark priorirty as assigned, and decrease available priority level so the next task receives a lower priority
 		*/
+		vTaskPrioritySet(*(pxShortestTaskPointer->pxTaskHandle), xHighestPriority);
+		pxShortestTaskPointer->uxPriority = xHighestPriority;
+		pxShortestTaskPointer->xPriorityIsSet = pdTRUE;
+
+		xHighestPriority--;
 	}
 }
 #endif /* schedSCHEDULING_POLICY */
